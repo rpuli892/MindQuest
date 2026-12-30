@@ -1,0 +1,10 @@
+{
+  "name": "Adhwith's Brain Quest",
+  "short_name": "Brain Quest",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f7fb",
+  "theme_color": "#111827",
+  "icons": []
+}

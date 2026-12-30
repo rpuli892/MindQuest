@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainquest.local/question-bank.schema.json",
+  "title": "Brain Quest Question Bank",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "bankId", "title", "description", "category", "difficulty", "questions"],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "bankId": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[A-Za-z0-9._-]+$" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "description": { "type": "string", "minLength": 1 },
+    "category": { "enum": ["Math", "Logic", "Visual", "Puzzle", "Memory"] },
+    "difficulty": { "enum": ["Explorer", "Challenger", "Master", "Genius"] },
+    "questions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type", "category", "subcategory", "difficulty", "skill", "estimatedTimeSeconds", "question", "correctAnswer", "hint", "explanation", "xp"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "type": { "enum": ["multiple-choice", "numeric", "text", "true-false", "sequence", "matching", "visual-choice", "maze", "drag-drop"] },
+          "category": { "enum": ["Math", "Logic", "Visual", "Puzzle", "Memory"] },
+          "subcategory": { "type": "string", "minLength": 1 },
+          "difficulty": { "enum": ["Explorer", "Challenger", "Master", "Genius"] },
+          "skill": { "type": "string", "minLength": 1 },
+          "estimatedTimeSeconds": { "type": "integer", "minimum": 1 },
+          "question": { "type": "string", "minLength": 1 },
+          "options": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 2, "uniqueItems": true },
+          "correctAnswer": {},
+          "hint": { "type": "string", "minLength": 1 },
+          "explanation": { "type": "string", "minLength": 1 },
+          "xp": { "type": "integer", "minimum": 1 },
+          "asset": { "type": "string", "minLength": 1 },
+          "sequence": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 2 },
+          "items": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 2 },
+          "pairs": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["left", "right"],
+              "properties": {
+                "left": { "type": "string", "minLength": 1 },
+                "right": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "maze": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["grid", "start", "goal"],
+            "properties": {
+              "grid": { "type": "array", "minItems": 2, "items": { "type": "string", "minLength": 2 } },
+              "start": { "$ref": "#/$defs/coordinate" },
+              "goal": { "$ref": "#/$defs/coordinate" }
+            }
+          }
+        },
+        "allOf": [
+      {
+        "if": { "required": ["type"], "properties": { "type": { "const": "sequence" } } },
+        "then": { "required": ["sequence", "correctAnswer"], "properties": { "correctAnswer": { "type": "array", "minItems": 2, "items": { "type": "string" } } } }
+      },
+      {
+        "if": { "required": ["type"], "properties": { "type": { "const": "matching" } } },
+        "then": { "required": ["pairs", "correctAnswer"], "properties": { "correctAnswer": { "type": "array", "minItems": 2, "items": { "type": "string" } } } }
+      },
+      {
+        "if": { "required": ["type"], "properties": { "type": { "const": "maze" } } },
+        "then": { "required": ["maze", "correctAnswer"], "properties": { "correctAnswer": { "type": "string" } } }
+      },
+      {
+        "if": { "required": ["type"], "properties": { "type": { "const": "drag-drop" } } },
+        "then": { "required": ["items", "correctAnswer"], "properties": { "correctAnswer": { "type": "array", "minItems": 2, "items": { "type": "string" } } } }
+      },
+      {
+        "if": { "required": ["type"], "properties": { "type": { "const": "numeric" } } },
+        "then": { "properties": { "correctAnswer": { "type": ["number", "string"] } } }
+      },
+      {
+        "if": { "required": ["type"], "properties": { "type": { "const": "text" } } },
+        "then": { "properties": { "correctAnswer": { "type": "string" } } }
+      }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "coordinate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["row", "column"],
+      "properties": {
+        "row": { "type": "integer", "minimum": 0 },
+        "column": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

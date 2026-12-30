@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "1.0",
+  "bankId": "brain-boost-01",
+  "title": "Brain Boost Practice",
+  "description": "A mixed set of advanced reasoning challenges.",
+  "category": "Logic",
+  "difficulty": "Challenger",
+  "questions": [
+    {
+      "id": "bb-pattern-001",
+      "type": "multiple-choice",
+      "category": "Logic",
+      "subcategory": "Pattern recognition",
+      "difficulty": "Challenger",
+      "skill": "Sequence reasoning",
+      "estimatedTimeSeconds": 50,
+      "question": "Which number comes next: 2, 6, 12, 20, 30, ___?",
+      "options": ["40", "42", "44", "48"],
+      "correctAnswer": "42",
+      "hint": "Find the amount added each time.",
+      "explanation": "The differences are 4, 6, 8 and 10, so the next difference is 12. 30 + 12 = 42.",
+      "xp": 25
+    },
+    {
+      "id": "bb-deduction-001",
+      "type": "true-false",
+      "category": "Logic",
+      "subcategory": "Conditional reasoning",
+      "difficulty": "Master",
+      "skill": "Deduction",
+      "estimatedTimeSeconds": 60,
+      "question": "If every star is a planet and Earth is a planet, Earth must be a star.",
+      "options": ["True", "False"],
+      "correctAnswer": "False",
+      "hint": "The two statements do not establish the reverse relationship.",
+      "explanation": "Being a planet does not prove membership in the category 'star'.",
+      "xp": 30
+    }
+  ]
+}
