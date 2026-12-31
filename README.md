@@ -193,7 +193,7 @@ CI runs TypeScript checks, question-bank validation, unit tests, and a productio
 
 ## Deploy to GitHub Pages
 
-1. Enable **Settings → Pages → Build and deployment → GitHub Actions** in the repository.
+1. The deploy workflow attempts to enable Pages using its repository token. If repository policy prevents that, enable **Settings → Pages → Build and deployment → GitHub Actions** manually.
 2. For cloud mode, add repository **Variables** named `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. These are public browser settings protected by RLS; do not add a service-role key.
 3. Configure the Supabase Auth Site URL and allowed redirects for the deployed Pages URL.
 4. Merge to `main`. The deploy workflow runs after CI succeeds.
