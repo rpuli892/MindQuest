@@ -2,7 +2,7 @@
   "schemaVersion": "1.0",
   "bankId": "brain-boost-01",
   "title": "Brain Boost Practice",
-  "description": "A mixed set of advanced reasoning challenges.",
+  "description": "Development fixture only. Not included in production question selection.",
   "category": "Logic",
   "difficulty": "Challenger",
   "questions": [

@@ -55,5 +55,24 @@ export const QUEST_WORLDS: QuestWorldDefinition[] = [
     id: 'memory-galaxy', title: 'Memory Galaxy', category: 'Memory', icon: '🌌', color: 'world-memory',
     description: 'Navigate constellations of sequences and details.',
     nodes: nodes('memory-galaxy', ['Comet Sequence', 'Moonlight Match', 'Star Recall', 'Orbit Order', 'Nebula Notice', 'Galaxy Guardian'], ['Remember a short sequence.', 'Match details that belong together.', 'Recall what you observed.', 'Put events in the right order.', 'Notice small changes.', 'Use your memory skills in a final quest.'])
+  },
+  {
+    id: 'orbit-of-numbers', title: 'Orbit of Numbers', category: 'Math', icon: '🪐', color: 'world-math',
+    description: 'Travel between number systems, fractions, and patterns.',
+    nodes: nodes('orbit-of-numbers', ['Launch Pad', 'Fraction Moon', 'Comet Count', 'Planet Patterns', 'Gravity Gate', 'Orbit Guardian'], ['Prepare for a new number journey.', 'Explore equal parts on the moon.', 'Count a trail of moving comets.', 'Find the rule in a planetary pattern.', 'Use several clues to unlock the gate.', 'Solve the final challenge in orbit.'])
+  },
+  {
+    id: 'clockwork-lab', title: 'Clockwork Lab', category: 'Logic', icon: '⚙️', color: 'world-logic',
+    description: 'Build a path through clues, sequences, and clever machines.',
+    nodes: nodes('clockwork-lab', ['Workshop Door', 'Gear Sequence', 'Hidden Switch', 'Timekeeper Test', 'Inventor’s Clues', 'Clockwork Guardian'], ['Begin with a careful observation.', 'Put the gears in the right order.', 'Use clues to find the hidden switch.', 'Reason about what happens next.', 'Connect clues to solve a mystery.', 'Complete the final logic challenge.'])
   }
 ]
+
+export function worldPathCompleted(
+  world: QuestWorldDefinition,
+  progress: { nodeId: string; status: string }[]
+): boolean {
+  return world.nodes.every(node =>
+    progress.some(item => item.nodeId === node.id && ['completed', 'mastered'].includes(item.status))
+  )
+}

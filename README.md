@@ -2,15 +2,21 @@
 
 Adhwith's Brain Quest is a responsive learning web app for children. Players practise math, logic, visual reasoning, puzzles, and memory through short interactive questions. A home dashboard tracks progress and offers an adventure map; a parent area provides reports, question-bank management, and data backup.
 
-The app runs in a browser on desktop, tablet, and phone. It can save data locally without a Supabase account. When configured, Supabase adds parent sign-in and cloud synchronization across devices.
+The app runs in a browser on desktop, tablet, and phone. It can save data locally without a Supabase account. In cloud mode, parents/admins sign in with email and password; children sign in with an admin-managed username and PIN. Supabase synchronizes eligible progress across devices and enforces family ownership.
 
 ## What is in the app
 
 - **Home dashboard:** player level, XP, daily and weekly challenge progress, streak, achievements, and the Adventure Map.
-- **Five learning worlds:** Forest of Numbers (Math), Castle of Logic (Logic), Islands of Imagination (Visual), Mystery Mountain (Puzzle), and Memory Galaxy (Memory). Each world has five checkpoints and a final boss checkpoint.
+- **Seven learning worlds:** Forest of Numbers, Castle of Logic, Islands of Imagination, Mystery Mountain, Memory Galaxy, Orbit of Numbers, and Clockwork Lab. Each world has five checkpoints and a final boss checkpoint.
 - **Question interactions:** multiple choice, numeric and text input, true/false, sequence ordering, matching, visual choice, maze navigation, and drag/reorder.
 - **My Progress:** accuracy, activity, category performance, and skill mastery.
-- **Parent Dashboard:** learning overview, question-bank manager, and JSON backup/restore.
+- **Parent Dashboard:** learning overview for linked children, answer review, achievement catalogue, learning-rule explanations, question-bank management, and JSON backup/restore. Parents cannot create test players or reset progress.
+- **Configurable learning rules:** parents can customize level thresholds, weekly challenge length (5–50 questions), adaptive difficulty, and fact/joke/riddle completion treats. Settings are family-scoped, synchronized through Supabase in cloud mode, and included in JSON backups. XP values, daily challenge length, and mastery requirements remain fixed and server-validated.
+- **Interest-driven weekly challenge:** players choose a favorite category and the weekly question pool follows that interest.
+- **Platform Admin:** parent/child account and relationship management, parent invitations, child username/PIN management, shared-bank administration, bulk bank archive/reactivation, and test-profile tools. Admins can reset only test profiles owned by their own account; the database enforces this. Admin access does not expose other families' learning history. The account list labels Parent and Platform admin accounts; the admin account's default primary profile is an internal workspace, not a child to assign.
+- **Role-based sign-in:** separate Parent, Admin, and Child sign-in choices. Child usernames/PINs are verified by a Supabase Edge Function; PIN hashes use salted PBKDF2. Parents may request an email password-reset link.
+- **Idle sign-out:** child accounts sign out after 30 minutes without activity; parent/admin accounts after 60 minutes. The timeout is checked when a background tab becomes visible again.
+- **App version and diagnostics:** the package version is shown in the header. A bounded, local troubleshooting log can be exported by an admin; it excludes PINs, passwords, answers, and question text.
 - **Offline-first data:** answers and progress are saved locally first. Pending changes can sync when the app is online and a parent is signed in.
 
 ## Learning and reward rules
@@ -28,11 +34,11 @@ Each question belongs to one category and one difficulty:
 
 Incorrect answers do not subtract XP. Answer speed does not earn a bonus; accuracy and reasoning are the focus. Hints and explanations are supplied by each question.
 
-The question engine filters by category, difficulty, and skill, and tries questions without previous attempts first. If the available pool has been used, previously attempted questions may be selected again. For category quests, the engine moves up after three consecutive correct answers and down when at least two of the last three answers are incorrect; otherwise it stays at its baseline. Daily and weekly challenges select from the general question pool.
+The question engine filters by category, difficulty, and skill, and selects only questions the player has not attempted. It does not recycle questions when a pool is exhausted. Daily challenges require five unused questions. Weekly challenges use 20 questions by default; a parent can adjust the count from 5 to 50. The weekly challenge uses the player's selected interest category. For category quests, the engine moves up after three consecutive correct answers and down after at least two recent incorrect answers by default; parents can configure both thresholds.
 
 ### Levels and XP
 
-Levels are based on **lifetime XP**:
+Levels are based on **lifetime XP** (the thresholds shown are defaults; parent settings can change them). Answer XP and completion rewards are fixed and validated by Supabase:
 
 | Level | Lifetime XP |
 | --- | ---: |
@@ -45,8 +51,8 @@ Additional rewards are:
 
 | Reward | XP | Rule |
 | --- | ---: | --- |
-| Daily challenge | 25 | Finish the full five-question daily challenge. |
-| Weekly challenge | 75 | Finish the selected weekly set; a set must contain at least five questions. |
+| Daily challenge | 25 | Finish the full daily question set (default: five). |
+| Weekly challenge | 75 | Finish the full interest-based weekly question set (default: 20). |
 | First category completion | 30 | First completed quest for each learning category. |
 | Regular checkpoint | 20 | Complete a map checkpoint. |
 | Boss checkpoint | 75 | Complete a world's final checkpoint. |
@@ -72,17 +78,17 @@ Appreciation messages are shown for actual events such as a new level, achieveme
 
 ### Mastery and Adventure Map
 
-Mastery is separate from level and checkpoint completion. A category or subcategory is mastered after at least **five attempts**, across at least **two sessions**, with **80% or better accuracy** and at least one question at Challenger difficulty or higher.
+Mastery is separate from level and checkpoint completion. A category or subcategory is mastered after at least **five attempts**, across at least **two sessions**, with **80% or better accuracy** and at least one question at Challenger difficulty or higher. This rule is also enforced by the Supabase database so device-local settings cannot bypass world unlock requirements.
 
-Checkpoints are completed by finishing a quest in that world's category, in map order. A child may complete checkpoints before mastering the skill. New worlds unlock by mastery of the previous world's category, not by XP alone. The final checkpoint in each world is its boss challenge.
+Checkpoints are completed by finishing a quest in that world's category, in map order. A child may complete checkpoints before mastering the skill. The next world unlocks only after all six checkpoints in the current world, including its boss, are complete **and** the current world's category meets the mastery requirements. XP alone never unlocks a world.
 
 ### Daily and weekly challenge progress
 
-- A daily challenge selects up to five questions from the available pool. Its bonus is awarded only when the full five-question set is completed.
-- A weekly challenge selects up to 20 questions from the available pool. The 75 XP bonus requires completing the selected set, which must contain at least five questions.
-- Daily/weekly progress counts submitted answers, whether correct or incorrect. A daily completion bonus requires five submitted questions; a weekly bonus requires completing its selected set.
-- A streak day is earned by submitting at least one answer that day. Daily and streak date keys use UTC; weekly progress is grouped into ISO weeks.
-- A question can be recorded once per quest session. You can try it again in a later session, but its answer XP is still awarded only once per bank/question.
+- A daily challenge selects five unused questions from the available pool.
+- A weekly challenge selects the configured number of unused questions from the selected interest category (20 by default; configurable from 5 to 50). The selected category locks after the first answer that week; the progress resets with the ISO week.
+- Daily/weekly progress counts submitted answers, whether correct or incorrect. Completion bonuses require the full selected question set.
+- A streak day is earned by completing a learning session, regardless of correctness. Streaks use the browser's local calendar date; weekly progress is grouped into ISO weeks.
+- A question can be recorded once per quest session. Normal play does not show a question again after it has been attempted. Parents can review the selected child's submitted answers, correctness, prompt, explanation, and time.
 
 ## Run on a desktop computer
 
@@ -125,9 +131,11 @@ For access outside your home network, deploy the site over HTTPS instead of expo
 
 ## Question banks
 
-Open **Parent Dashboard → Question banks** to upload, preview, import, replace, delete, or export a bank. Importing a bank makes it available immediately and does not require an app redeployment.
+Open **Parent Dashboard → Question banks** to upload, preview, import, replace, delete, or export a family-owned bank. Parent uploads are private to that family and do not require an app redeployment.
 
-The accepted versioned format is defined in [`src/data/question-bank.schema.json`](./src/data/question-bank.schema.json). A sample is available at [`src/data/banks/sample-brain-boost.json`](./src/data/banks/sample-brain-boost.json). Each bank includes `schemaVersion`, `bankId`, title/description, category, difficulty, and questions. Each question includes an ID, type, category, subcategory, difficulty, skill, estimated time, prompt, correct answer, hint, explanation, and XP.
+Platform admins open **Admin → Question Bank Administration** to publish shared banks for all families, replace a selected family's bank with a new version, archive/reactivate content, and export source JSON. Replacements preserve previous question records so existing attempts remain reviewable. Parents can use shared banks but cannot replace or delete them. Admin roles are assigned manually by the Supabase project owner; the browser cannot grant itself admin access.
+
+The accepted versioned format is defined in [`src/data/question-bank.schema.json`](./src/data/question-bank.schema.json). A development-only example is available at [`src/data/fixtures/sample-brain-boost.json`](./src/data/fixtures/sample-brain-boost.json); fixture questions are not part of normal gameplay. Production play uses parent-imported question banks, so import content before starting a quest. Each bank includes `schemaVersion`, `bankId`, title/description, category, difficulty, and questions. Each question includes an ID, type, category, subcategory, difficulty, skill, estimated time, prompt, correct answer, hint, explanation, and XP.
 
 Validation checks required fields, unique question and bank IDs, duplicate prompt text, valid difficulty and question types, answer completeness, matching choice options, type-specific data, and asset references. Review the preview and confirm before saving. Export normally preserves the original uploaded JSON when available.
 
@@ -143,32 +151,45 @@ The React-independent question engine is in [`src/data/questionEngine.ts`](./src
 
 ## Data, offline use, and backups
 
+### Accounts and family separation
+
+Each child profile belongs to exactly one parent. A parent can review only profiles linked to that parent; a child login can access only its own linked profile. The existing Adhwith profile and its progress are preserved when an admin links a child login to it. Locally cached private question banks and pending bank deletions are scoped by family account, so signing into another family on the same browser does not expose or overwrite them.
+
+Only platform admins can create test profiles, and only an admin can reset a test profile owned by that admin account. Reset deletes that test profile's question history, sessions, XP, streaks, achievements, rewards, and map progress, while keeping its profile and question banks. Both the interface and the Supabase reset function enforce this restriction.
+
+Child login credentials are created or changed in **Admin → Parent and child accounts**. Parent invitations are one-time links that an admin shares privately. Parent password recovery uses Supabase Auth email delivery, so configure a production SMTP provider before launch.
+
 ### Local-only mode
 
 Without Supabase settings, data stays in the current browser profile:
 
-- IndexedDB database `brain-quest`: imported banks, question attempts/history, sessions, progress, checkpoint progress, reward events, and pending bank deletions.
-- LocalStorage: lightweight settings and an immediately available progress snapshot.
+- IndexedDB database `brain-quest`: family-scoped imported banks and bank deletion queues plus player-scoped question attempts/history, sessions, progress, checkpoint progress, rewards, and pending sync/reset requests. Existing unscoped banks are migrated as local-only data and claimed once by the first family account that signs into that browser; sign in with the intended owner before switching accounts if the browser has older imported banks.
+- LocalStorage: lightweight settings, active player selection, last-activity timestamp, and per-player progress snapshots.
+- IndexedDB `activity_log`: the latest 300 device-local diagnostic events. It stores event kind, role, timestamp, and app version only.
+- LocalStorage caches family-scoped learning settings separately from IndexedDB question/history records. In cloud mode, settings sync through Supabase; in local-only mode, they remain on the browser where configured. Downloadable JSON backups include these settings.
 
-Browser storage is per device and browser origin. Clearing it can remove local-only data. The local parent PIN defaults to `1234`; it is a convenience gate, **not secure authentication**. Set `VITE_LOCAL_PARENT_PIN` in `.env.local` to change it.
+Browser storage is per device and browser origin. Clearing it can remove local-only data. The local parent PIN defaults to `1234`; it is a convenience gate, **not secure authentication**. Set `VITE_LOCAL_PARENT_PIN` in `.env.local` to change it. Local-only mode does not expose test-player creation or progress reset.
 
 ### Cloud mode
 
-With Supabase configured, parent sign-in protects family data with Row Level Security. Imported source bank JSON is stored in a private Storage bucket; searchable question records and player data are stored in PostgreSQL. Local work is queued when offline or when sync fails and retried when connectivity returns or the app next syncs. The header shows sync status.
+With Supabase configured, parent/admin email sign-in and child username/PIN sign-in protect family data with Row Level Security. Imported source bank JSON is stored in a private Storage bucket; searchable question records and player data are stored in PostgreSQL. Parent and child access is scoped to the linked family/profile. Admin account operations run in Edge Functions with the service-role key kept server-side; admin account management does not grant cross-family progress access. Shared bank JSON is readable by signed-in families but writable only by platform admins. Local work is queued when offline or when sync fails and retried when connectivity returns or the app next syncs. The header shows sync status and provides a manual retry control.
 
-Cloud sync uses unique reward sources and idempotent attempt/session writes. Use the same parent account on each device. Cloud setup is optional; no service-role or secret key belongs in frontend code.
+The browser remains a static app when hosted on GitHub Pages. Idle sign-out ends the authenticated session; it cannot stop a static page from being served or shut down the browser tab.
+
+Cloud sync uses unique reward sources and idempotent attempt/session writes. Use the same account on each device. Cloud setup is optional; no service-role or secret key belongs in frontend code.
+
+New cloud attempts also store the submitted answer, question prompt, and explanation for parent review. Earlier cloud attempts made before that migration do not contain those review details; they remain visible in history, but the missing fields are shown as unavailable.
 
 ### Backup and restore
 
-From the parent Question Banks page, use **Export backup** to download a JSON backup and keep it somewhere safe. Use **Restore backup** to restore local data on the current browser; restoring replaces its local banks and progress after confirmation. It does not delete cloud data. The local JSON backup is not a substitute for a full Supabase database and Storage backup.
+From the parent Question Banks page, use **Export backup** to download a JSON backup and keep it somewhere safe. The backup contains only the signed-in family's local banks and bank-deletion queue, any cached shared banks, and the currently selected child's progress/history. Select and export each child separately if you need a backup for every child. Use **Restore backup** to restore local data on the current browser; restoring replaces only that family's local banks and the selected child's progress after confirmation, while leaving other families' banks and other profiles' local progress intact. Cached shared banks remain marked as cloud-managed and are not uploaded as family-owned copies. Restore does not delete cloud data. The local JSON backup is not a substitute for a full Supabase database and Storage backup.
 
 ## Configure Supabase
 
 1. Create a Supabase project and copy its **Project URL** and **publishable key** (or legacy anon key). Use the project root URL, such as `https://<project-ref>.supabase.co`, without `/rest/v1`.
-2. In Supabase **SQL Editor**, run [`supabase/migrations/202612300001_brain_quest_cloud.sql`](./supabase/migrations/202612300001_brain_quest_cloud.sql) once. It creates the tables, RLS policies, guarded RPC functions, seed world/achievement definitions, and private `question-banks` Storage bucket.
-3. In **Authentication → Users**, create or invite the parent account. The app does not provide self-service sign-up; disable public sign-ups if appropriate.
-4. Add the local app URL (normally `http://localhost:5173`) to the Supabase Auth URL configuration for local testing. Set the Site URL and allowed redirects to the deployed URL when deploying.
-5. Create `.env.local` in the repository root:
+2. In Supabase **SQL Editor**, run the unapplied migrations in [`supabase/migrations/`](./supabase/migrations/) in filename order. Migration 002 adds parent-owned player profiles and full-path unlocking; migration 003 adds platform-admin content management and answer review; migration 004 adds child identities, parent-child isolation, account status checks, and admin-only test resets; migration 005 adds two adventure worlds; migration 006 enables family-scoped learning settings. Apply each migration exactly once. Do not delete database records manually.
+3. Add local and deployed redirect URLs in Supabase **Authentication → URL Configuration**. Include `http://localhost:5173/reset-password` and the deployed app's `/reset-password` URL. Set the Site URL to the deployed URL when deploying.
+4. Create `.env.local` in the repository root:
 
    ```dotenv
    VITE_SUPABASE_URL=https://your-project-ref.supabase.co
@@ -177,9 +198,39 @@ From the parent Question Banks page, use **Export backup** to download a JSON ba
 
    `.env.local` is ignored by Git. `.env.example` contains placeholders only. Never put a Supabase secret/service-role key in either file or in browser code.
 
-6. Restart Vite, open **Parent Dashboard**, and sign in with the parent account. The app begins syncing local data.
+5. Install the Supabase CLI, run `supabase login`, then `supabase link --project-ref <project-ref>` from the repository. Deploy both server-side functions:
 
-The migration is SQL source-controlled in this repository, but it is not automatically applied by Vite or GitHub Actions. Apply it to a development project first and verify Auth, RLS, Storage, and sync before production use.
+   ```powershell
+   supabase functions deploy manage-accounts
+   supabase functions deploy child-login
+   ```
+
+   `supabase/config.toml` disables JWT verification only for `child-login`, which accepts unauthenticated username/PIN requests; the function applies persistent rate limiting and verifies credentials before issuing a Supabase session. `manage-accounts` requires JWT verification and independently checks the caller's admin role. Supabase Edge Function secrets (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`) must remain server-side. Never add the service-role key to `.env.local`, GitHub variables, or browser code.
+6. Restart Vite and sign in through the role-selection screen. The app begins syncing eligible data.
+
+To grant platform-admin access, first create the trusted admin account in Supabase **Authentication → Users**, then run the following in the Supabase SQL Editor after migration 003. Replace the email with the intended account:
+
+```sql
+insert into public.platform_admins (user_id)
+select id from auth.users where email = 'admin@example.com'
+on conflict (user_id) do nothing;
+```
+
+Only a trusted project owner should run that SQL. Do not add admin-grant functionality to the client. To keep the admin identity separate from the family’s Adhwith player, rename its unused default profile as an admin workspace:
+
+```sql
+update public.player_profiles
+set name = 'Admin workspace', updated_at = now()
+where parent_id = (select id from auth.users where email = 'admin@example.com')
+  and kind = 'primary'
+  and name = 'Adhwith';
+```
+
+The admin account list hides admin-owned primary profiles from child relationship management and continues to label account roles as **Platform admin** or **Parent**. The admin chooses **Admin** on the sign-in screen. Revoke an admin by deleting that user's row from `public.platform_admins` in the SQL Editor.
+
+After signing in as an admin, use **Admin → Parent and child accounts** to create a parent invitation. Then link a child login to the parent's existing Adhwith profile (select the existing profile rather than creating a new one) to preserve its profile ID and progress. Use a new profile only for an additional child. Parent-child reassignment transfers access to that profile and its existing history; confirm the target carefully.
+
+The migrations and Edge Functions are source-controlled in this repository, but are not automatically applied/deployed by Vite or GitHub Actions. Apply migrations in order and deploy both functions before enabling child logins. Verify parent/child isolation, invitation and recovery links, child sign-in lockout, profile linking, idle sign-out, test-only reset, Storage, and sync before production use. The migrations preserve existing cloud history and do not automatically clear it.
 
 ## Run checks
 
@@ -204,12 +255,20 @@ The Vite base path is currently `/MindQuest/`; if the GitHub repository name dif
 
 | Path | Purpose |
 | --- | --- |
-| `src/App.tsx` | Dashboard, map, quest interactions, parent pages, and bank manager |
+| `src/App.tsx` | Dashboard, map, role login, parent reports, and admin consoles |
 | `src/data/questionEngine.ts` | Question filtering, selection, answer checking, adaptive difficulty, and XP |
 | `src/data/progression.ts` | Levels, XP and achievement rules, appreciation, and mastery |
-| `src/data/worlds.ts` | Five worlds and their checkpoint definitions |
-| `src/data/indexedDb.ts` | Offline banks, history, progress, sessions, rewards, and backup |
-| `src/data/cloud.ts` | Optional Supabase authentication and synchronization |
+| `src/data/learningSettings.ts` | Validated family learning rules and configurable rewards |
+| `src/data/worlds.ts` | Learning worlds and checkpoint definitions |
+| `src/data/indexedDb.ts` | Offline banks, history, progress, sessions, rewards, diagnostics, and backup |
+| `src/data/cloud.ts` | Optional Supabase authentication, synchronization, and guarded admin content operations |
+| `src/data/PlayerProvider.tsx` | Active child profile and isolated player selection |
+| `src/data/playerProfiles.ts` | Local player identity and selection storage |
+| `src/data/sessionPolicy.ts` | Role-specific idle timeout rules |
+| `src/data/appVersion.ts` | Semantic version sourced from `package.json` |
 | `src/data/question-bank.schema.json` | Versioned question-bank JSON Schema |
 | `supabase/migrations/` | PostgreSQL schema, RLS, Storage setup, and seed data |
+| `supabase/functions/manage-accounts/` | Admin-only parent/child account provisioning and relationship changes |
+| `supabase/functions/child-login/` | Rate-limited child username/PIN login and session issuance |
+| `supabase/migrations/202612310004_role_based_accounts.sql` | Child identity mapping, account ownership, RLS, and admin-only test reset |
 | `.github/workflows/` | CI validation and GitHub Pages deployment |

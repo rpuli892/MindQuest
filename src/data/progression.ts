@@ -34,12 +34,18 @@ export const ACHIEVEMENTS = [
 
 export interface LearningAttempt {
   questionId: string
+  bankId?: string
   category: Category
   subcategory: string
   difficulty: Difficulty
   correct: boolean
   sessionId: string
   at: string
+  answer?: unknown
+  questionText?: string
+  explanation?: string
+  elapsedSeconds?: number
+  xpEarned?: number
 }
 
 export interface MasteryResult {
@@ -47,6 +53,79 @@ export interface MasteryResult {
   accuracy: number
   attempts: number
   sessions: number
+}
+
+export interface CategoryAttemptSummary {
+  attempted: number
+  correct: number
+  accuracy: number
+}
+
+export interface LearningAttemptSummary extends CategoryAttemptSummary {
+  categories: Record<Category, CategoryAttemptSummary>
+}
+
+const CATEGORIES: Category[] = ['Math', 'Logic', 'Visual', 'Puzzle', 'Memory']
+
+export function isCategory(value: unknown): value is Category {
+  return CATEGORIES.some(category => category === value)
+}
+
+export function summarizeLearningAttempts(attempts: readonly LearningAttempt[]): LearningAttemptSummary {
+  const categories = Object.fromEntries(CATEGORIES.map(category => [
+    category,
+    { attempted: 0, correct: 0, accuracy: 0 }
+  ])) as Record<Category, CategoryAttemptSummary>
+  const validAttempts = attempts.filter(attempt => attempt && typeof attempt.correct === 'boolean')
+  const correct = validAttempts.filter(attempt => attempt.correct).length
+  for (const attempt of validAttempts) {
+    if (!isCategory(attempt.category)) continue
+    const summary = categories[attempt.category]
+    summary.attempted += 1
+    if (attempt.correct) summary.correct += 1
+  }
+  for (const summary of Object.values(categories)) {
+    summary.accuracy = summary.attempted ? summary.correct / summary.attempted : 0
+  }
+  return {
+    attempted: validAttempts.length,
+    correct,
+    accuracy: validAttempts.length ? correct / validAttempts.length : 0,
+    categories
+  }
+}
+
+export function localDateKey(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function localDayNumber(dateKey: string): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey)
+  if (!match) throw new Error(`Invalid local activity date: ${dateKey}`)
+  const [, year, month, day] = match
+  const value = Date.UTC(Number(year), Number(month) - 1, Number(day))
+  if (new Date(value).toISOString().slice(0, 10) !== dateKey) throw new Error(`Invalid local activity date: ${dateKey}`)
+  return value / 86400000
+}
+
+export function recordCompletedLearningDay(
+  streak: number,
+  lastActivityDate: string | undefined,
+  activityDate: string
+): { streak: number; lastActivityDate: string } {
+  const activityDay = localDayNumber(activityDate)
+  if (!lastActivityDate) return { streak: 1, lastActivityDate: activityDate }
+  const previousDay = localDayNumber(lastActivityDate)
+  if (activityDay <= previousDay) {
+    return { streak: Math.max(0, streak), lastActivityDate }
+  }
+  return {
+    streak: activityDay - previousDay === 1 ? Math.max(0, streak) + 1 : 1,
+    lastActivityDate: activityDate
+  }
 }
 
 export function getLevel(xp: number, levels = PROGRESSION_CONFIG.levels): Difficulty {
@@ -57,13 +136,25 @@ export function xpForCorrectAnswer(question: Question): number {
   return PROGRESSION_CONFIG.xpByDifficulty[question.difficulty]
 }
 
-export function masteryForSkill(attempts: LearningAttempt[]): MasteryResult {
+export interface MasteryRules {
+  minimumAttempts: number
+  minimumSessions: number
+  minimumAccuracy: number
+  requiresChallengingQuestion: boolean
+}
+
+const DEFAULT_MASTERY_RULES: MasteryRules = {
+  minimumAttempts: 5, minimumSessions: 2, minimumAccuracy: 0.8, requiresChallengingQuestion: true
+}
+
+export function masteryForSkill(attempts: LearningAttempt[], rules = DEFAULT_MASTERY_RULES): MasteryResult {
   const sessions = new Set(attempts.map(attempt => attempt.sessionId))
   const correct = attempts.filter(attempt => attempt.correct).length
   const accuracy = attempts.length ? correct / attempts.length : 0
   const challenged = attempts.some(attempt => attempt.difficulty === 'Challenger' || attempt.difficulty === 'Master' || attempt.difficulty === 'Genius')
   return {
-    mastered: attempts.length >= 5 && sessions.size >= 2 && accuracy >= 0.8 && challenged,
+    mastered: attempts.length >= rules.minimumAttempts && sessions.size >= rules.minimumSessions &&
+      accuracy >= rules.minimumAccuracy && (!rules.requiresChallengingQuestion || challenged),
     accuracy,
     attempts: attempts.length,
     sessions: sessions.size
@@ -78,7 +169,7 @@ export function unlockAchievements(
 ): typeof ACHIEVEMENTS[number][] {
   const unlocked = new Set(progress.unlockedAchievements?.map(item => item.id) ?? [])
   const correct = attempts.filter(attempt => attempt.correct)
-  const activeDays = new Set(attempts.map(attempt => attempt.at.slice(0, 10))).size
+  const activeDays = new Set(attempts.filter(attempt => Boolean(attempt.at)).map(attempt => localDateKey(new Date(attempt.at)))).size
   const categoryCorrect = (category: Category) => correct.filter(attempt => attempt.category === category).length
   const rules: Record<string, boolean> = {
     'first-star': correct.length >= 1,
@@ -107,19 +198,22 @@ export function appreciationFor(event: 'level' | 'achievement' | 'first-correct'
   }
 }
 
-export function masteryByCategory(attempts: LearningAttempt[]): Record<Category, MasteryResult> {
-  const categories: Category[] = ['Math', 'Logic', 'Visual', 'Puzzle', 'Memory']
-  return Object.fromEntries(categories.map(category => [
+export function masteryByCategory(attempts: LearningAttempt[], rules = DEFAULT_MASTERY_RULES): Record<Category, MasteryResult> {
+  return Object.fromEntries(CATEGORIES.map(category => [
     category,
-    masteryForSkill(attempts.filter(attempt => attempt.category === category))
+    masteryForSkill(attempts.filter(attempt => attempt.category === category), rules)
   ])) as Record<Category, MasteryResult>
 }
 
-export function masteryBySubcategory(attempts: LearningAttempt[]): Record<string, MasteryResult> {
+export function masteryBySubcategory(attempts: LearningAttempt[], rules = DEFAULT_MASTERY_RULES): Record<string, MasteryResult> {
   const groups = new Map<string, LearningAttempt[]>()
   for (const attempt of attempts) {
-    const key = `${attempt.category} · ${attempt.subcategory}`
+    const category = isCategory(attempt.category) ? attempt.category : 'Other'
+    const subcategory = typeof attempt.subcategory === 'string' && attempt.subcategory.trim()
+      ? attempt.subcategory.trim()
+      : 'General practice'
+    const key = `${category} · ${subcategory}`
     groups.set(key, [...(groups.get(key) ?? []), attempt])
   }
-  return Object.fromEntries([...groups].map(([skill, evidence]) => [skill, masteryForSkill(evidence)]))
+  return Object.fromEntries([...groups].map(([skill, evidence]) => [skill, masteryForSkill(evidence, rules)]))
 }

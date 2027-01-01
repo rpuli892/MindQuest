@@ -45,6 +45,14 @@ export interface QuestionBank {
   sourceJson?: string
   cloudSynced?: boolean
   cloudVersion?: number
+  isShared?: boolean
+  localOwnerId?: string
+}
+
+export interface PlayerProfile {
+  id: string
+  name: string
+  kind: 'primary' | 'child' | 'test'
 }
 
 export interface PlayerProgress {
@@ -59,6 +67,7 @@ export interface PlayerProgress {
   dailyProgressDate?: string
   weeklyCompleted: number
   weeklyProgressKey?: string
+  weeklyInterestCategory?: Category
   attempted: number
   correct: number
   categoryCorrect: Record<Category, number>
