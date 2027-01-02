@@ -19,7 +19,7 @@ interface PlayerContextValue {
   error: string
   role: AccountRole | 'loading'
   familyId: string
-  refreshProfiles: () => Promise<void>
+  refreshProfiles: () => Promise<string | null>
   switchProfile: (playerId: string) => void
   createTestProfile: (name: string) => Promise<void>
 }
@@ -57,7 +57,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setActivePlayerId(selected.id)
         setStoredActivePlayerId(selected.id)
         window.dispatchEvent(new Event('brain-quest-player-changed'))
-        return
+        return null
       }
 
       if (!account.parentId) throw new Error('This account is missing its family ownership context.')
@@ -76,7 +76,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setActivePlayerId(primary.id)
         setStoredActivePlayerId(primary.id)
         window.dispatchEvent(new Event('brain-quest-player-changed'))
-        return
+        return null
       }
       const storedSelection = getActivePlayerId()
       if (storedSelection === LOCAL_PRIMARY_PLAYER_ID) {
@@ -93,14 +93,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setStoredActivePlayerId(selected.id)
       localStorage.setItem(LOCAL_PLAYERS_KEY, JSON.stringify(remote))
       window.dispatchEvent(new Event('brain-quest-player-changed'))
+      return null
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Player profiles could not be loaded.')
+      const message = cause instanceof Error ? cause.message : 'Player profiles could not be loaded.'
+      setError(message)
       setRole(supabaseConfigured ? 'signed-out' : 'local')
       setFamilyId('local')
       const local = localProfiles().filter(profile => profile.kind !== 'test')
       setProfiles(local)
       const selected = local.find(profile => profile.id === getActivePlayerId()) ?? local[0]!
       setActivePlayerId(selected.id)
+      return message
     } finally {
       setReady(true)
     }

@@ -33,6 +33,7 @@ export const ACHIEVEMENTS = [
 ] as const
 
 export interface LearningAttempt {
+  id?: string
   questionId: string
   bankId?: string
   category: Category
@@ -46,6 +47,7 @@ export interface LearningAttempt {
   explanation?: string
   elapsedSeconds?: number
   xpEarned?: number
+  reviewedAt?: string
 }
 
 export interface MasteryResult {
@@ -93,6 +95,11 @@ export function summarizeLearningAttempts(attempts: readonly LearningAttempt[]):
     accuracy: validAttempts.length ? correct / validAttempts.length : 0,
     categories
   }
+}
+
+export function accuracyPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.min(100, Math.max(0, Math.round(value * 100)))
 }
 
 export function localDateKey(date: Date): string {
@@ -212,7 +219,10 @@ export function masteryBySubcategory(attempts: LearningAttempt[], rules = DEFAUL
     const subcategory = typeof attempt.subcategory === 'string' && attempt.subcategory.trim()
       ? attempt.subcategory.trim()
       : 'General practice'
-    const key = `${category} · ${subcategory}`
+    const safeSubcategory = ['undefined', 'null'].includes(subcategory.toLowerCase())
+      ? 'General practice'
+      : subcategory
+    const key = `${category} · ${safeSubcategory}`
     groups.set(key, [...(groups.get(key) ?? []), attempt])
   }
   return Object.fromEntries([...groups].map(([skill, evidence]) => [skill, masteryForSkill(evidence, rules)]))

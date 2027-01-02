@@ -295,9 +295,9 @@ Deno.serve(async request => {
         if (!parent) throw new Error('The selected parent account does not exist.')
         const { data, error } = await admin.from('player_profiles')
           .update({ parent_id: action.parentId, updated_at: new Date().toISOString() })
-          .eq('id', action.playerId).neq('kind', 'test').select('id')
+          .eq('id', action.playerId).eq('kind', 'child').select('id')
         if (error) throw error
-        if (!data?.length) throw new Error('The selected child profile could not be reassigned.')
+        if (!data?.length) throw new Error('Only child-kind profiles can be reassigned; primary and test profiles cannot be moved.')
         return jsonResponse({ success: true })
       }
       default:

@@ -8,7 +8,8 @@ import { getActivePlayerId } from './playerProfiles'
 import {
   acknowledgeBankDeletion, acknowledgePlayerReset, cacheCloudBank, cacheCloudHistory, cacheCloudQuestProgress, cacheCloudSession, removeCachedCloudBank,
   getHistory, getProgress, listBanks, listPendingBankDeletions, listPendingPlayerResets, listPendingRewards, listQuestProgress, listSessionResults,
-  markHistorySynced, markRewardSynced, repairLegacyAttemptBankIds, saveProgress, updateBankSyncStatus
+  markHistorySynced, markQuestProgressSynced, markRewardSynced, markSessionSynced, repairLegacyAttemptBankIds,
+  repairLegacyAttemptCloudEventIds, saveProgress, updateBankSyncStatus
 } from './indexedDb'
 
 const url = import.meta.env.VITE_SUPABASE_URL
@@ -71,6 +72,47 @@ export interface ManagedChildAccount {
 export interface ManagedAccounts {
   parents: ManagedParentAccount[]
   children: ManagedChildAccount[]
+}
+
+export interface FamilyPlayerSummary {
+  id: string
+  name: string
+  kind: PlayerProfile['kind']
+  attempted: number
+  correct: number
+  lifetimeXp: number
+  streak: number
+}
+
+export async function getFamilyOverview(): Promise<FamilyPlayerSummary[]> {
+  if (!supabase) return []
+  const account = await getCurrentAccountContext()
+  if (account.role !== 'parent' || !account.parentId) {
+    throw new Error('Only a parent can view their family overview.')
+  }
+  const { data: profiles, error: profileError } = await supabase.from('player_profiles')
+    .select('id,name,kind')
+    .eq('parent_id', account.parentId)
+    .neq('kind', 'test')
+    .order('created_at', { ascending: true })
+  if (profileError) throw profileError
+  return Promise.all((profiles ?? []).map(async profile => {
+    const [attempts, correct, progress] = await Promise.all([
+      supabase!.from('question_attempts').select('id', { count: 'exact', head: true }).eq('user_id', profile.id),
+      supabase!.from('question_attempts').select('id', { count: 'exact', head: true }).eq('user_id', profile.id).eq('is_correct', true),
+      supabase!.from('player_progress').select('lifetime_xp,current_streak').eq('user_id', profile.id).maybeSingle()
+    ])
+    for (const result of [attempts, correct, progress]) if (result.error) throw result.error
+    return {
+      id: profile.id,
+      name: profile.name,
+      kind: profile.kind,
+      attempted: attempts.count ?? 0,
+      correct: correct.count ?? 0,
+      lifetimeXp: Number(progress.data?.lifetime_xp ?? 0),
+      streak: progress.data?.current_streak ?? 0
+    }
+  }))
 }
 
 async function pullCloudData(parentId: string, playerId: string): Promise<void> {
@@ -567,13 +609,18 @@ export async function syncPendingData(): Promise<SyncState> {
         await updateBankSyncStatus(bank.bankId, true, parentId)
       }
     }
+    await repairLegacyAttemptCloudEventIds(playerId)
     const history = (await getHistory(playerId) as Record<string, unknown>[])
       .sort((left, right) => String(left.at ?? '').localeCompare(String(right.at ?? '')))
     for (const entry of history) {
-      if (entry.cloudSynced || typeof entry.sessionId !== 'string' || typeof entry.cloudEventId !== 'string') continue
+      if (entry.cloudSynced || typeof entry.sessionId !== 'string') continue
+      const cloudEventId = typeof entry.cloudEventId === 'string' ? entry.cloudEventId : entry.id
+      if (typeof cloudEventId !== 'string') {
+        throw new Error('A pending answer is missing its sync ID. Its local data has been preserved.')
+      }
       const { error: attemptError } = await supabase.rpc('record_question_attempt', {
         p_player_id: playerId,
-        p_id: entry.cloudEventId,
+        p_id: cloudEventId,
         p_session_id: entry.sessionId,
         p_bank_id: entry.bankId,
         p_question_id: entry.questionId,
@@ -593,6 +640,7 @@ export async function syncPendingData(): Promise<SyncState> {
         .localeCompare(String(right.localActivityDate ?? right.completedAt ?? right.startedAt))
     )
     for (const session of sessions) {
+      if (session.cloudSynced) continue
       const activityDate = typeof session.localActivityDate === 'string'
         ? session.localActivityDate
         : localDateKey(new Date(String(session.completedAt ?? session.startedAt)))
@@ -604,16 +652,31 @@ export async function syncPendingData(): Promise<SyncState> {
         p_started_at: session.startedAt,
         p_local_activity_date: activityDate
       })
-      if (sessionError) throw sessionError
+      if (sessionError) {
+        const { count: cloudAttemptCount, error: countError } = await supabase
+          .from('question_attempts')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', playerId)
+          .eq('session_id', session.id)
+        const localAttemptCount = history.filter(entry => entry.sessionId === session.id).length
+        const cloudCount = countError ? `unavailable (${countError.message})` : String(cloudAttemptCount ?? 0)
+        throw new Error(
+          `Could not sync ${session.questType} session: ${localAttemptCount} local answers, ` +
+          `${cloudCount} cloud answers, local session summary ${String(session.attempted)}. ${sessionError.message}`
+        )
+      }
+      await markSessionSynced(String(session.id))
     }
     const questProgress = await listQuestProgress(playerId)
     for (const item of questProgress) {
+      if ((item as typeof item & { cloudSynced?: boolean }).cloudSynced) continue
       const { error } = await supabase.rpc('save_player_quest_progress', {
         p_player_id: playerId,
         p_node_id: item.nodeId,
         p_status: item.status
       })
       if (error) throw error
+      await markQuestProgressSynced(item.nodeId, playerId)
     }
     const currentProgress = await getProgress(playerId)
     const achievements = currentProgress?.unlockedAchievements ?? []
@@ -634,7 +697,13 @@ export async function syncPendingData(): Promise<SyncState> {
     await pullCloudData(parentId, playerId)
     return { status: 'synced', message: 'All local changes are synced.' }
   } catch (error) {
-    return { status: 'error', message: error instanceof Error ? error.message : 'Cloud sync failed. Local data is preserved.' }
+    const message = error instanceof Error
+      ? error.message
+      : error && typeof error === 'object' && 'message' in error &&
+        typeof error.message === 'string' && error.message.trim()
+        ? error.message
+        : 'Cloud sync failed. Local data is preserved.'
+    return { status: 'error', message }
   }
 }
 

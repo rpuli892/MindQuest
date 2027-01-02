@@ -3,29 +3,36 @@ import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { ArrowLeft, BarChart3, Brain, ChevronRight, Flame, Gift, Lightbulb, LockKeyhole, RefreshCw, ShieldCheck, Sparkles, Star, Trophy, Users, UserPlus, Zap } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { categoryMeta } from './data/questions'
-import type { Category, PlayerProgress, Question } from './types'
+import type { Category, Difficulty, PlayerProgress, Question } from './types'
 import { nextDifficulty, selectQuestions, validateAnswer, type Attempt } from './data/questionEngine'
 import { deleteBank, getProgress, listBanks, saveBank, saveProgress } from './data/indexedDb'
 import { serializeQuestionBank, validateQuestionBank } from './data/questionBankValidation'
 import type { QuestionBank } from './types'
-import { ACHIEVEMENTS, appreciationFor, getLevel, isCategory, localDateKey, masteryByCategory, masteryBySubcategory, PROGRESSION_CONFIG, recordCompletedLearningDay, summarizeLearningAttempts, unlockAchievements, xpForCorrectAnswer } from './data/progression'
+import { ACHIEVEMENTS, accuracyPercent, appreciationFor, getLevel, isCategory, localDateKey, masteryByCategory, masteryBySubcategory, PROGRESSION_CONFIG, recordCompletedLearningDay, summarizeLearningAttempts, unlockAchievements, xpForCorrectAnswer } from './data/progression'
 import type { LearningAttempt } from './data/progression'
 import { QUEST_WORLDS, type QuestNodeDefinition, type QuestWorldDefinition, worldPathCompleted } from './data/worlds'
-import { acknowledgePlayerReset, claimReward, exportLocalBackup, getHistory, listQuestProgress, listSessionResults, resetLocalPlayerData, saveAttemptWithReward, saveQuestProgress, saveSessionResult } from './data/indexedDb'
+import { acknowledgePlayerReset, claimReward, exportLocalBackup, getHistory, getPendingSyncCount, listQuestProgress, listSessionResults, markAttemptReviewed, resetLocalPlayerData, saveAttemptWithReward, saveQuestProgress, saveSessionResult } from './data/indexedDb'
 import {
-  createManagedQuestionBank, downloadManagedQuestionBank, getCurrentAccountContext, getFamilyLearningSettings, getParentSession, isPlatformAdmin,
+  createManagedQuestionBank, downloadManagedQuestionBank, getCurrentAccountContext, getFamilyLearningSettings, getFamilyOverview, getParentSession, isPlatformAdmin,
   listAdminAccounts, listManagedQuestionBanks, manageAdminAccounts, replaceManagedQuestionBank,
   requestParentPasswordReset, saveFamilyLearningSettings, setManagedQuestionBankActive, signInAsChild, signInParent, signOutParent,
   supabase, supabaseConfigured, syncPendingData, updateParentPassword,
-  type ManagedAccounts, type ManagedChildAccount, type ManagedQuestionBank
+  type FamilyPlayerSummary, type ManagedAccounts, type ManagedChildAccount, type ManagedQuestionBank, type SyncState
 } from './data/cloud'
 import { restoreLocalBackup } from './data/indexedDb'
 import { PlayerProvider, usePlayer } from './data/PlayerProvider'
 import { resetCloudPlayerProgress } from './data/cloud'
 import { APP_VERSION } from './data/appVersion'
 import { listActivityLog, recordActivity } from './data/indexedDb'
-import { hasSessionExpired, idleTimeoutMs } from './data/sessionPolicy'
+import { hasSessionExpired, idleTimeoutMs, SESSION_ACTIVITY_KEY } from './data/sessionPolicy'
 import { DEFAULT_LEARNING_SETTINGS, cacheLearningSettings, chooseWeeklyInterest, hasPendingLearningSettings, levelsForSettings, loadLearningSettings, markLearningSettingsSynced, readWeeklyInterest, saveLearningSettings, selectRewardMessage, validateLearningSettings, type LearningSettings } from './data/learningSettings'
+
+function readableError(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) return error.message
+  if (error && typeof error === 'object' && 'message' in error &&
+      typeof error.message === 'string' && error.message.trim()) return error.message
+  return fallback
+}
 
 const defaultProgress: PlayerProgress = {
   xp: 0, lifetimeXp: 0, seasonalXp: 0, level: 'Explorer', stars: 0, streak: 0, dailyCompleted: 0, weeklyCompleted: 0,
@@ -160,7 +167,7 @@ function useLearningSettings(familyId: string) {
         }
         setError('')
       } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : 'Family learning settings could not be synced.')
+        if (active) setError(readableError(cause, 'Family learning settings could not be synced.'))
       }
     }
     void reload()
@@ -186,8 +193,13 @@ function Brand() {
 
 function Shell({ children }: { children: React.ReactNode }) {
   const [progress] = useProgress()
-  const { activeProfile, role } = usePlayer()
-  const [syncState, setSyncState] = useState({ status: 'unconfigured', message: 'Local-only mode' })
+  const { activeProfile, activePlayerId, familyId, role } = usePlayer()
+  const [syncState, setSyncState] = useState<SyncState>(() => supabaseConfigured
+    ? { status: 'signed-out', message: 'Waiting for account sync status.' }
+    : { status: 'unconfigured', message: 'Local-only mode. Changes are saved on this device.' })
+  const [pendingChanges, setPendingChanges] = useState(0)
+  const [lastSuccessfulSync, setLastSuccessfulSync] = useState('')
+  const [lastSyncError, setLastSyncError] = useState('')
   const context = useContext(ProgressContext)
   const location = useLocation()
   const [isAdmin, setIsAdmin] = useState(false)
@@ -202,12 +214,44 @@ function Shell({ children }: { children: React.ReactNode }) {
     syncingRef.current = true
     setSyncing(true)
     try {
-      setSyncState(await syncPendingData())
+      if (supabaseConfigured && (role === 'parent' || role === 'admin') && hasPendingLearningSettings(familyId)) {
+        await saveFamilyLearningSettings(familyId, loadLearningSettings(familyId))
+        markLearningSettingsSynced(familyId)
+      }
+      const state = await syncPendingData()
+      setSyncState(state)
+      if (state.status === 'synced') {
+        const syncedAt = new Date().toISOString()
+        localStorage.setItem(`brain-quest-last-sync:${familyId}:${activePlayerId}`, syncedAt)
+        localStorage.removeItem(`brain-quest-last-sync-error:${familyId}:${activePlayerId}`)
+        setLastSuccessfulSync(syncedAt)
+        setLastSyncError('')
+      } else if (state.status === 'error') {
+        localStorage.setItem(`brain-quest-last-sync-error:${familyId}:${activePlayerId}`, state.message)
+        setLastSyncError(state.message)
+      }
+      const count = await getPendingSyncCount(familyId, activePlayerId)
+      setPendingChanges(count + Number(hasPendingLearningSettings(familyId)))
+    } catch (error) {
+      const message = readableError(error, 'Sync status could not be refreshed.')
+      setSyncState({ status: 'error', message })
+      setLastSyncError(message)
+      localStorage.setItem(`brain-quest-last-sync-error:${familyId}:${activePlayerId}`, message)
     } finally {
       syncingRef.current = false
       setSyncing(false)
     }
   }
+  useEffect(() => {
+    const key = `brain-quest-last-sync:${familyId}:${activePlayerId}`
+    setLastSuccessfulSync(localStorage.getItem(key) ?? '')
+    setLastSyncError(localStorage.getItem(`brain-quest-last-sync-error:${familyId}:${activePlayerId}`) ?? '')
+    getPendingSyncCount(familyId, activePlayerId).then(count => {
+      setPendingChanges(count + Number(hasPendingLearningSettings(familyId)))
+    }).catch(error => {
+      setDiagnosticError(readableError(error, 'Pending local changes could not be counted.'))
+    })
+  }, [familyId, activePlayerId])
   useEffect(() => {
     let active = true
     const sync = () => { void syncRef.current() }
@@ -244,7 +288,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (role !== 'parent' && role !== 'admin' && role !== 'child') return
     const timeoutMs = idleTimeoutMs(role)
-    const activityKey = 'brain-quest-last-activity'
+    const activityKey = SESSION_ACTIVITY_KEY
     const savedActivity = Number(localStorage.getItem(activityKey))
     if (!savedActivity) localStorage.setItem(activityKey, String(Date.now()))
     let lastWrite = 0
@@ -330,15 +374,37 @@ function Shell({ children }: { children: React.ReactNode }) {
       <header className="topbar">
         <Brand />
         <nav className="top-nav" aria-label="Main navigation">
-          <NavLink to="/" end className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Home</NavLink>
-          <NavLink to="/progress" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>My Progress</NavLink>
-          {isAdmin && <NavLink to="/admin" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Admin</NavLink>}
+          {role === 'parent' ? <>
+            <NavLink to="/parent" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Family Overview</NavLink>
+            <NavLink to="/question-banks" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Question Banks</NavLink>
+          </> : role === 'admin' ? <>
+            <NavLink to="/admin" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Admin</NavLink>
+            <NavLink to="/parent" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Test Profiles</NavLink>
+            <NavLink to="/" end className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Test Player</NavLink>
+          </> : <>
+            <NavLink to="/" end className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>Home</NavLink>
+            <NavLink to="/progress" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>My Progress</NavLink>
+          </>}
         </nav>
         <div className="profile-cluster">
           <span className={`sync-indicator sync-${syncState.status}`} title={syncState.message}>{syncing ? 'Syncing' : syncState.status === 'synced' ? 'Synced' : syncState.status === 'error' ? 'Sync issue' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'signed-out' ? 'Sign in to sync' : 'On this device'}</span>
           {supabaseConfigured && <button className="sync-action" onClick={() => { void syncRef.current() }} disabled={syncing || !navigator.onLine} title={syncState.message}>
             <RefreshCw size={14} /> {syncState.status === 'error' ? 'Retry sync' : 'Sync now'}
           </button>}
+          {supabaseConfigured && <details className="sync-details">
+            <summary aria-label="Cloud sync details" title="Cloud sync details"><RefreshCw size={14} /></summary>
+            <div className="sync-details-panel">
+              <strong>Cloud sync status</strong>
+              <span>{pendingChanges === 0 && syncState.status === 'synced' ? 'Cloud-saved' : `${pendingChanges} pending change${pendingChanges === 1 ? '' : 's'} · device data is preserved`}</span>
+              <small>Last successful sync: {lastSuccessfulSync ? new Date(lastSuccessfulSync).toLocaleString() : 'Not yet synced on this device'}</small>
+              {(lastSyncError || syncState.status === 'error') && <small className="sync-error-text">Last error: {lastSyncError || syncState.message}</small>}
+              <div>
+                <button className="outline-btn" onClick={() => { void syncRef.current() }} disabled={syncing || !navigator.onLine}>
+                  {syncState.status === 'error' ? 'Retry sync' : 'Refresh cloud status'}
+                </button>
+              </div>
+            </div>
+          </details>}
           {isAdmin && <NavLink to="/admin" className="admin-mobile-shortcut">Admin</NavLink>}
           <div className="compact-stat"><Flame size={17} /> <b>{progress.streak}</b></div>
           <div className="compact-stat"><Star size={17} fill="#f4b83f" /> <b>{progress.stars}</b></div>
@@ -973,6 +1039,8 @@ function QuestPage() {
             attempted: sessionHistory.length, correct: sessionHistory.filter(item => item.correct).length,
             xpEarned: sessionHistory.reduce((sum, item) => sum + (Number((item as LearningAttempt & { xpEarned?: number }).xpEarned) || 0), 0) + bonusXp
           }, activePlayerId)
+          sessionStorage.removeItem('activeQuestSession')
+          sessionStorage.removeItem('activeQuestStartedAt')
           sessionStorage.removeItem('activeQuestNode')
         }
         const previousAttempts = allHistory.slice(0, -1)
@@ -1088,7 +1156,7 @@ function ProgressPage() {
     return () => window.removeEventListener('brain-quest-history', refresh)
   }, [activePlayerId])
   const summary = summarizeLearningAttempts(history)
-  const accuracy = Math.round(summary.accuracy * 100)
+  const accuracy = accuracyPercent(summary.accuracy)
   const skillMastery = masteryBySubcategory(history)
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = new Date()
@@ -1113,8 +1181,8 @@ function ProgressPage() {
           {(Object.keys(categoryMeta) as Category[]).map(category => (
             <div className="strength-row" key={category}>
               <span>{category}</span>
-              <div className="progress-track"><motion.span initial={{ width: 0 }} animate={{ width: `${Math.round(summary.categories[category].accuracy * 100)}%` }} /></div>
-              <strong>{Math.round(summary.categories[category].accuracy * 100)}% · {summary.categories[category].attempted} tries</strong>
+              <div className="progress-track"><motion.span initial={{ width: 0 }} animate={{ width: `${accuracyPercent(summary.categories[category].accuracy)}%` }} /></div>
+              <strong>{accuracyPercent(summary.categories[category].accuracy)}% · {summary.categories[category].attempted} tries</strong>
             </div>
           ))}
         </section>
@@ -1132,8 +1200,8 @@ function ProgressPage() {
         {Object.keys(skillMastery).length === 0 ? <div className="empty-state">Answer questions across multiple sessions to build mastery evidence.</div> :
           Object.entries(skillMastery).map(([skill, result]) => (
             <div className="strength-row" key={skill}>
-              <span>{skill}</span><div className="progress-track"><motion.span initial={{ width: 0 }} animate={{ width: `${Math.round(result.accuracy * 100)}%` }} /></div>
-              <strong>{result.mastered ? 'Mastered · ' : ''}{Math.round(result.accuracy * 100)}% · {result.attempts} tries</strong>
+              <span>{skill}</span><div className="progress-track"><motion.span initial={{ width: 0 }} animate={{ width: `${accuracyPercent(result.accuracy)}%` }} /></div>
+              <strong>{result.mastered ? 'Mastered · ' : ''}{accuracyPercent(result.accuracy)}% · {result.attempts} tries</strong>
             </div>
           ))}
       </section>
@@ -1143,13 +1211,14 @@ function ProgressPage() {
 
 function CompletePage() {
   const [progress] = useProgress()
+  const { activeProfile } = usePlayer()
   const message = localStorage.getItem('brain-quest-appreciation')
   return (
     <div className="complete-page">
       <motion.div className="celebration" initial={{ scale: 0.7, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}>
         <div className="trophy-burst"><Trophy size={52} /></div>
         <span className="kicker">Quest complete</span>
-        <h1>Brilliant work, Adhwith!</h1>
+        <h1>Brilliant work, {activeProfile.name}!</h1>
         <p>{message ?? 'You kept exploring and stretched your thinking.'}</p>
         <div className="earned-row">
           <div><Star fill="#f4b83f" /><strong>{progress.stars}</strong><span>Total stars</span></div>
@@ -1164,7 +1233,7 @@ function CompletePage() {
 
 function LoginPage() {
   const navigate = useNavigate()
-  const { refreshProfiles } = usePlayer()
+  const { refreshProfiles, error: profileError } = usePlayer()
   const [accountType, setAccountType] = useState<'parent' | 'admin' | 'child'>('parent')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -1186,12 +1255,16 @@ function LoginPage() {
       } else {
         await signInParent(email, password)
       }
+      localStorage.setItem(SESSION_ACTIVITY_KEY, String(Date.now()))
       const account = await getCurrentAccountContext()
       if (account.role !== accountType) {
         await signOutParent()
         throw new Error(`This login is not a ${accountType} account. Choose the account type assigned to this login.`)
       }
-      await refreshProfiles()
+      const profileLoadError = await refreshProfiles()
+      if (profileLoadError) {
+        throw new Error(`Authentication succeeded, but the account profile could not be loaded: ${profileLoadError}`)
+      }
       try {
         await recordActivity('sign-in', account.role, APP_VERSION)
       } catch (logError) {
@@ -1261,6 +1334,7 @@ function LoginPage() {
         </>}
         {notice && <p role="status" className="inline-success">{notice}</p>}
         {error && <p className="inline-error" role="alert">{error}</p>}
+        {!error && profileError && <p className="inline-error" role="alert">Account setup could not be loaded: {profileError}</p>}
       </form>
     </div>
   )
@@ -1347,7 +1421,7 @@ function LearningSettingsPanel({ familyId }: { familyId: string }) {
         ? 'Learning settings saved for this family and will apply on its child accounts.'
         : 'Learning settings saved on this browser for this family.')
     } catch (cause) {
-      setSaveError(`Settings were kept on this browser, but cloud sync failed: ${cause instanceof Error ? cause.message : 'unknown error'}`)
+      setSaveError(`Settings were kept on this browser, but cloud sync failed: ${readableError(cause, 'unknown error')}`)
     } finally {
       window.dispatchEvent(new Event('brain-quest-learning-settings'))
     }
@@ -1397,9 +1471,21 @@ function LearningSettingsPanel({ familyId }: { familyId: string }) {
 function ParentPage() {
   const [progress, setProgress] = useProgress()
   const navigate = useNavigate()
-  const { profiles, activePlayerId, activeProfile, familyId, switchProfile, createTestProfile, refreshProfiles, error: profileError } = usePlayer()
+  const { profiles, activePlayerId, activeProfile, familyId, role, switchProfile, createTestProfile, refreshProfiles, error: profileError } = usePlayer()
   const { settings: learningSettings } = useLearningSettings(familyId)
   const [history, setHistory] = useState<LearningAttempt[]>([])
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'correct' | 'incorrect' | 'unreviewed'>('all')
+  const [reviewCategory, setReviewCategory] = useState<Category | 'all'>('all')
+  const [reviewDifficulty, setReviewDifficulty] = useState<Difficulty | 'all'>('all')
+  const [reviewSkill, setReviewSkill] = useState('all')
+  const [reviewSearch, setReviewSearch] = useState('')
+  const [reviewSort, setReviewSort] = useState<'newest' | 'oldest'>('newest')
+  const [reviewFrom, setReviewFrom] = useState('')
+  const [reviewTo, setReviewTo] = useState('')
+  const [reviewPage, setReviewPage] = useState(0)
+  const [reviewPageSize, setReviewPageSize] = useState(20)
+  const [familyOverview, setFamilyOverview] = useState<FamilyPlayerSummary[]>([])
+  const [familyOverviewError, setFamilyOverviewError] = useState('')
   const [reviewBanks, setReviewBanks] = useState<QuestionBank[]>([])
   const [historyError, setHistoryError] = useState('')
   const [gate, setGate] = useState(false)
@@ -1409,11 +1495,57 @@ function ParentPage() {
   const [testProfileName, setTestProfileName] = useState('Test Player')
   const [profileNotice, setProfileNotice] = useState('')
   const summary = summarizeLearningAttempts(history)
-  const accuracy = Math.round(summary.accuracy * 100)
+  const accuracy = accuracyPercent(summary.accuracy)
   const categoriesByAccuracy = (Object.keys(categoryMeta) as Category[]).map(category => ({
     category,
     ...summary.categories[category]
   })).sort((a, b) => b.accuracy - a.accuracy)
+  const questionAttemptCounts = new Map<string, number>()
+  for (const attempt of history) {
+    const key = `${attempt.bankId ?? ''}:${attempt.questionId}`
+    questionAttemptCounts.set(key, (questionAttemptCounts.get(key) ?? 0) + 1)
+  }
+  const reviewSkills = [...new Set(history.map(attempt => attempt.subcategory).filter(
+    (skill): skill is string => typeof skill === 'string' && skill.trim().length > 0 && skill.toLowerCase() !== 'undefined'
+  ))].sort((left, right) => left.localeCompare(right))
+  const filteredReview = history.filter(attempt => {
+    if (reviewFilter === 'correct' && !attempt.correct) return false
+    if (reviewFilter === 'incorrect' && attempt.correct) return false
+    if (reviewFilter === 'unreviewed' && attempt.reviewedAt) return false
+    if (reviewCategory !== 'all' && attempt.category !== reviewCategory) return false
+    if (reviewDifficulty !== 'all' && attempt.difficulty !== reviewDifficulty) return false
+    if (reviewSkill !== 'all' && attempt.subcategory !== reviewSkill) return false
+    const attemptDate = typeof attempt.at === 'string' ? attempt.at.slice(0, 10) : ''
+    if (reviewFrom && attemptDate < reviewFrom) return false
+    if (reviewTo && attemptDate > reviewTo) return false
+    const search = reviewSearch.trim().toLowerCase()
+    if (search && !`${attempt.questionText ?? ''} ${String(attempt.answer ?? '')} ${attempt.subcategory ?? ''}`.toLowerCase().includes(search)) return false
+    return true
+  })
+  const sortedReview = [...filteredReview].sort((left, right) =>
+    reviewSort === 'newest'
+      ? String(right.at).localeCompare(String(left.at))
+      : String(left.at).localeCompare(String(right.at))
+  )
+  const reviewPageCount = Math.max(1, Math.ceil(sortedReview.length / reviewPageSize))
+  const visibleReview = sortedReview.slice(reviewPage * reviewPageSize, (reviewPage + 1) * reviewPageSize)
+  const uniqueQuestionsReviewed = new Set(history.map(attempt => `${attempt.bankId ?? ''}:${attempt.questionId}`)).size
+
+  useEffect(() => {
+    if (!supabaseConfigured || role !== 'parent') {
+      setFamilyOverview([])
+      return
+    }
+    let active = true
+    getFamilyOverview().then(rows => {
+      if (!active) return
+      setFamilyOverview(rows)
+      setFamilyOverviewError('')
+    }).catch(error => {
+      if (active) setFamilyOverviewError(readableError(error, 'Family overview could not be loaded.'))
+    })
+    return () => { active = false }
+  }, [role])
 
   useEffect(() => {
     const refreshHistory = () => {
@@ -1536,6 +1668,20 @@ function ParentPage() {
     }
   }
 
+  const setAttemptReviewed = async (attempt: LearningAttempt, reviewed: boolean) => {
+    if (!attempt.id) {
+      setHistoryError('This older answer has no local record ID and cannot be marked reviewed on this device.')
+      return
+    }
+    try {
+      await markAttemptReviewed(attempt.id, reviewed)
+      const reviewedAt = reviewed ? new Date().toISOString() : undefined
+      setHistory(current => current.map(item => item.id === attempt.id ? { ...item, reviewedAt } as LearningAttempt : item))
+    } catch (error) {
+      setHistoryError(readableError(error, 'Review status could not be saved on this device.'))
+    }
+  }
+
   if (!gate) {
     if (supabaseConfigured) return <div className="inner-page"><div className="empty-state">Opening your parent dashboard…</div></div>
     return (
@@ -1582,6 +1728,31 @@ function ParentPage() {
             : <p className="admin-reset-note">Reset is available only after selecting an admin-owned test profile.</p>}
         </div>}
       </section>
+      {role === 'parent' && supabaseConfigured && <section className="report-card family-overview">
+        <div className="section-heading">
+          <div><span className="kicker">Family overview</span><h2>Children and progress</h2></div>
+          <span>{familyOverview.length} profile{familyOverview.length === 1 ? '' : 's'}</span>
+        </div>
+        {familyOverviewError && <p className="inline-error" role="alert">{familyOverviewError}</p>}
+        {!familyOverviewError && familyOverview.length === 0
+          ? <div className="empty-state">No child profiles are linked to this parent account yet.</div>
+          : <div className="family-profile-grid">{familyOverview.map(child => (
+            <article className={`family-profile-card${child.id === activePlayerId ? ' selected' : ''}`} key={child.id}>
+              <div><strong>{child.name}</strong><small>{child.kind === 'primary' ? 'Primary child profile' : 'Child profile'}</small></div>
+              <dl>
+                <div><dt>Questions</dt><dd>{child.attempted}</dd></div>
+                <div><dt>Accuracy</dt><dd>{accuracyPercent(child.attempted ? child.correct / child.attempted : 0)}%</dd></div>
+                <div><dt>Lifetime XP</dt><dd>{child.lifetimeXp}</dd></div>
+                <div><dt>Streak</dt><dd>{child.streak} days</dd></div>
+              </dl>
+              <button className="outline-btn" onClick={() => {
+                switchProfile(child.id)
+                navigate('/parent')
+              }}>{child.id === activePlayerId ? 'Viewing details' : 'View learning details'}</button>
+            </article>
+          ))}</div>}
+        <p className="family-overview-note">Each profile’s history and map remain visible only to this family. Select a profile to review its answers and learning details below.</p>
+      </section>}
       {profileNotice && <div className="appreciation-banner" role="status">{profileNotice}<button onClick={() => setProfileNotice('')} aria-label="Dismiss">×</button></div>}
       {historyError && <p className="inline-error" role="alert">Learning history could not be loaded: {historyError}</p>}
       <div className="stat-grid">
@@ -1591,26 +1762,67 @@ function ParentPage() {
         <div className="stat-card"><span className="stat-icon pink"><Gift /></span><div><strong>{progress.unlockedAchievements?.length ?? 0}</strong><p>Badges earned</p></div></div>
       </div>
       <div className="report-grid">
-        <section className="report-card"><h2>Category performance</h2>{categoriesByAccuracy.map(({ category, accuracy: categoryAccuracy, attempted }) => <div className="strength-row" key={category}><span>{category}</span><div className="progress-track"><span style={{ width: `${Math.round(categoryAccuracy * 100)}%` }} /></div><strong>{Math.round(categoryAccuracy * 100)}% · {attempted} tries</strong></div>)}</section>
+        <section className="report-card"><h2>Category performance</h2>{categoriesByAccuracy.map(({ category, accuracy: categoryAccuracy, attempted }) => <div className="strength-row" key={category}><span>{category}</span><div className="progress-track"><span style={{ width: `${accuracyPercent(categoryAccuracy)}%` }} /></div><strong>{accuracyPercent(categoryAccuracy)}% · {attempted} tries</strong></div>)}</section>
         <section className="report-card"><h2>Learning insights</h2><p className="recommendation"><b>Strength:</b> {categoriesByAccuracy[0]?.accuracy ? `${categoriesByAccuracy[0].category} (${Math.round(categoriesByAccuracy[0].accuracy * 100)}% accuracy)` : 'Keep exploring to collect learning evidence.'}</p><p className="recommendation"><b>Practice:</b> {categoriesByAccuracy.filter(item => (progress.categoryAttempted?.[item.category] ?? 0) > 0).at(-1)?.category ?? 'Try a new category when you are ready.'}</p></section>
       </div>
       <section className="report-card answer-review">
-        <h2>Answer review · {activeProfile.name}</h2>
+        <div className="section-heading">
+          <div><h2>Learning history · {activeProfile.name}</h2><p>{uniqueQuestionsReviewed} unique questions · {history.length} recorded attempts</p></div>
+        </div>
         {history.length === 0 ? <div className="empty-state">Completed answers will appear here for this player.</div> :
-          [...history].reverse().slice(0, 20).map((attempt, index) => {
+          <>
+            <div className="review-filters">
+              <label>Search<input type="search" value={reviewSearch} onChange={event => { setReviewSearch(event.target.value); setReviewPage(0) }} placeholder="Question, answer, skill" /></label>
+              <label>Result<select value={reviewFilter} onChange={event => { setReviewFilter(event.target.value as typeof reviewFilter); setReviewPage(0) }}>
+                <option value="all">All answers</option><option value="incorrect">Incorrect</option><option value="correct">Correct</option><option value="unreviewed">Not yet reviewed</option><option value="skipped" disabled>Skipped (not recorded)</option>
+              </select></label>
+              <label>Category<select value={reviewCategory} onChange={event => { setReviewCategory(event.target.value as Category | 'all'); setReviewPage(0) }}>
+                <option value="all">All categories</option>{(Object.keys(categoryMeta) as Category[]).map(category => <option key={category} value={category}>{category}</option>)}
+              </select></label>
+              <label>Skill<select value={reviewSkill} onChange={event => { setReviewSkill(event.target.value); setReviewPage(0) }}>
+                <option value="all">All skills</option>{reviewSkills.map(skill => <option key={skill} value={skill}>{skill}</option>)}
+              </select></label>
+              <label>Difficulty<select value={reviewDifficulty} onChange={event => { setReviewDifficulty(event.target.value as Difficulty | 'all'); setReviewPage(0) }}>
+                <option value="all">All difficulties</option>{(['Explorer', 'Challenger', 'Master', 'Genius'] as const).map(difficulty => <option key={difficulty} value={difficulty}>{difficulty}</option>)}
+              </select></label>
+              <label>From<input type="date" value={reviewFrom} onChange={event => { setReviewFrom(event.target.value); setReviewPage(0) }} /></label>
+              <label>To<input type="date" value={reviewTo} onChange={event => { setReviewTo(event.target.value); setReviewPage(0) }} /></label>
+              <label>Sort<select value={reviewSort} onChange={event => { setReviewSort(event.target.value as typeof reviewSort); setReviewPage(0) }}>
+                <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+              </select></label>
+              <label>Rows<select value={reviewPageSize} onChange={event => { setReviewPageSize(Number(event.target.value)); setReviewPage(0) }}>
+                {[10, 20, 50].map(size => <option key={size} value={size}>{size}</option>)}
+              </select></label>
+            </div>
+            <p className="review-device-note">Review markers are saved on this device. Skipped questions are not recorded by the current quest flow.</p>
+            {filteredReview.length === 0 ? <div className="empty-state">No attempts match these filters.</div> : visibleReview.map((attempt, index) => {
             const bank = reviewBanks.find(item => item.bankId === attempt.bankId)
             const question = bank?.questions.find(item => item.id === attempt.questionId)
             const answer = attempt.answer
-            return <article className="answer-review-row" key={`${attempt.sessionId}:${attempt.questionId}:${index}`}>
+            const correctAnswer = question?.correctAnswer ?? question?.answer
+            const reviewable = attempt
+            const attemptCount = questionAttemptCounts.get(`${attempt.bankId ?? ''}:${attempt.questionId}`) ?? 1
+            return <article className="answer-review-row" key={`${attempt.sessionId}:${attempt.questionId}:${attempt.id ?? index}`}>
               <div className="answer-review-heading">
                 <strong>{attempt.questionText ?? question?.text ?? `Question ${attempt.questionId}`}</strong>
                 <span className={attempt.correct ? 'answer-correct' : 'answer-incorrect'}>{attempt.correct ? 'Correct' : 'Try again'}</span>
               </div>
               <p><b>Submitted:</b> {answer == null ? 'Not available for older synced attempts' : typeof answer === 'string' ? answer : JSON.stringify(answer)}</p>
+              {correctAnswer !== undefined && <p><b>Correct answer:</b> {typeof correctAnswer === 'string' ? correctAnswer : JSON.stringify(correctAnswer)}</p>}
               {(attempt.explanation ?? question?.explanation) && <p><b>Explanation:</b> {attempt.explanation ?? question?.explanation}</p>}
-              <small>{attempt.category} · {attempt.difficulty} · {new Date(attempt.at).toLocaleString()}</small>
+              <small>{attempt.category} · {attempt.subcategory || 'General practice'} · {attempt.difficulty} · {new Date(attempt.at).toLocaleString()} · {attemptCount} total attempt{attemptCount === 1 ? '' : 's'} for this question</small>
+              <button className="outline-btn review-mark" onClick={() => { void setAttemptReviewed(reviewable, !reviewable.reviewedAt) }}>
+                {reviewable.reviewedAt ? 'Mark not reviewed' : 'Mark reviewed'}
+              </button>
             </article>
-          })}
+            })}
+            <div className="review-pagination">
+              <span>{filteredReview.length ? `Showing ${reviewPage * reviewPageSize + 1}–${Math.min((reviewPage + 1) * reviewPageSize, filteredReview.length)} of ${filteredReview.length}` : 'No results'}</span>
+              <div><button className="outline-btn" disabled={reviewPage === 0} onClick={() => setReviewPage(page => Math.max(0, page - 1))}>Previous</button>
+                <span>Page {reviewPage + 1} of {reviewPageCount}</span>
+                <button className="outline-btn" disabled={reviewPage + 1 >= reviewPageCount} onClick={() => setReviewPage(page => Math.min(reviewPageCount - 1, page + 1))}>Next</button></div>
+            </div>
+          </>}
       </section>
       <section className="report-card">
         <h2>Achievement catalogue</h2>
@@ -1915,6 +2127,29 @@ function AdminPage() {
     }
   }
 
+  const exportActivityText = async () => {
+    try {
+      const entries = await listActivityLog()
+      const lines = [
+        `Brain Quest diagnostics · v${APP_VERSION}`,
+        `Exported: ${new Date().toISOString()}`,
+        'Events include timestamp, role, app version, and event type only.',
+        '',
+        ...entries.map(entry =>
+          `${new Date(entry.occurredAt).toISOString()} | ${entry.kind} | ${entry.role} | v${entry.appVersion}`
+        )
+      ]
+      const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `brain-quest-diagnostics-v${APP_VERSION}.txt`
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch (cause) {
+      setErrors([readableError(cause, 'Diagnostics could not be exported.')])
+    }
+  }
+
   const latestBanks = [...banks.reduce((map, row) => {
     const key = `${row.ownerId}:${row.bankId}`
     const current = map.get(key)
@@ -2050,7 +2285,7 @@ function AdminPage() {
       {errors.length > 0 && <div className="validation-errors"><strong>Action could not be completed</strong>{errors.map((error, index) => <p key={index}>{error}</p>)}</div>}
       <AdminAccountManager />
       <section className="report-card diagnostics-panel">
-        <div className="section-heading"><div><span className="kicker">This device only · latest 300 events</span><h2>Activity and troubleshooting log</h2></div><button className="outline-btn" onClick={() => { void exportActivity() }}>Download JSON</button></div>
+        <div className="section-heading"><div><span className="kicker">This device only · latest 300 events</span><h2>Activity and troubleshooting log</h2></div><div className="page-actions"><button className="outline-btn" onClick={() => { void exportActivityText() }}>Download TXT</button><button className="outline-btn" onClick={() => { void exportActivity() }}>Download JSON</button></div></div>
         <p>Logs contain timestamps, app version, role, and event type only. Passwords, PINs, answers, and question text are not recorded.</p>
         {activity.length === 0 ? <div className="empty-state">No activity has been recorded yet.</div> : activity.slice(0, 20).map(entry => <div className="account-row" key={entry.id}>
           <div><strong>{entry.kind.replaceAll('-', ' ')}</strong><span>{entry.role} · v{entry.appVersion} · {new Date(entry.occurredAt).toLocaleString()}</span></div>
@@ -2330,6 +2565,9 @@ function AuthenticatedRoutes({ children }: { children: React.ReactNode }) {
   }
   if (publicPath && role !== 'signed-out' && role !== 'none' && role !== 'loading') {
     return location.pathname === '/reset-password' ? <>{children}</> : <Navigate to="/" replace />
+  }
+  if (role === 'parent' && (location.pathname === '/' || location.pathname === '/progress')) {
+    return <Navigate to="/parent" replace />
   }
   if (role === 'child' && ['/parent', '/question-banks', '/admin'].includes(location.pathname)) {
     return <Navigate to="/" replace />

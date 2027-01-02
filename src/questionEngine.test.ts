@@ -4,9 +4,9 @@ import type { Question } from './types'
 import { validateQuestionBank } from './data/questionBankValidation'
 import sampleBank from './data/fixtures/sample-brain-boost.json'
 import 'fake-indexeddb/auto'
-import { acknowledgePlayerReset, cacheCloudBank, claimReward, deleteBank, exportLocalBackup, getHistory, getProgress, listActivityLog, listBanks, listPendingBankDeletions, listPendingPlayerResets, listQuestProgress, listSessionResults, moveLocalPlayerData, recordActivity, removeCachedCloudBank, repairLegacyAttemptBankIds, resetLocalPlayerData, restoreLocalBackup, saveAttemptWithReward, saveBank, saveProgress, saveQuestProgress, saveSessionResult } from './data/indexedDb'
+import { acknowledgePlayerReset, cacheCloudBank, cacheCloudHistory, claimReward, deleteBank, exportLocalBackup, getHistory, getPendingSyncCount, getProgress, listActivityLog, listBanks, listPendingBankDeletions, listPendingPlayerResets, listQuestProgress, listSessionResults, markAttemptReviewed, markHistorySynced, markQuestProgressSynced, markSessionSynced, moveLocalPlayerData, recordActivity, removeCachedCloudBank, repairLegacyAttemptBankIds, repairLegacyAttemptCloudEventIds, resetLocalPlayerData, restoreLocalBackup, saveAttemptWithReward, saveBank, saveProgress, saveQuestProgress, saveSessionResult, updateBankSyncStatus } from './data/indexedDb'
 import type { QuestionBank } from './types'
-import { getLevel, masteryBySubcategory, masteryForSkill, recordCompletedLearningDay, summarizeLearningAttempts, unlockAchievements, xpForCorrectAnswer } from './data/progression'
+import { accuracyPercent, getLevel, masteryBySubcategory, masteryForSkill, recordCompletedLearningDay, summarizeLearningAttempts, unlockAchievements, xpForCorrectAnswer } from './data/progression'
 import { QUEST_WORLDS, worldPathCompleted } from './data/worlds'
 import { hasSessionExpired, idleTimeoutMs } from './data/sessionPolicy'
 import { DEFAULT_LEARNING_SETTINGS, levelsForSettings, selectRewardMessage, validateLearningSettings } from './data/learningSettings'
@@ -266,6 +266,20 @@ describe('IndexedDB bank persistence', () => {
     const targetIds: string[] = [olderId, newerId]
     expect(history.filter(item => targetIds.includes(item.id)).map(item => item.id)).toEqual(targetIds)
   })
+  it('preserves local review markers when refreshing synced history', async () => {
+    const playerId = `review-player-${crypto.randomUUID()}`
+    const id = crypto.randomUUID()
+    const attempt = {
+      id, sessionId: crypto.randomUUID(), questionId: 'review-question', category: 'Math',
+      subcategory: 'Arithmetic', difficulty: 'Explorer', correct: false, at: new Date().toISOString()
+    }
+    await saveAttemptWithReward(attempt, undefined, 0, playerId)
+    await markAttemptReviewed(id, true)
+    await cacheCloudHistory({ ...attempt, cloudSynced: true }, playerId)
+    expect(await getHistory(playerId)).toContainEqual(expect.objectContaining({ id, reviewedAt: expect.any(String) }))
+    await markAttemptReviewed(id, false)
+    expect(await getHistory(playerId)).not.toContainEqual(expect.objectContaining({ id, reviewedAt: expect.any(String) }))
+  })
   it('repairs an unsynced legacy attempt when exactly one imported bank contains its question', async () => {
     const bankId = `repair-${crypto.randomUUID()}`
     const questionId = `repair-question-${crypto.randomUUID()}`
@@ -292,6 +306,16 @@ describe('IndexedDB bank persistence', () => {
     const repaired = (await getHistory() as { id: string; bankId: string }[]).find(item => item.id === attemptId)
     expect(repaired?.bankId).toBe(bankId)
   })
+  it('repairs legacy pending attempts with their stable record ID for cloud sync', async () => {
+    const playerId = `player-${crypto.randomUUID()}`
+    const id = crypto.randomUUID()
+    await saveAttemptWithReward({
+      id, sessionId: crypto.randomUUID(), questionId: crypto.randomUUID(), correct: false, at: new Date().toISOString()
+    }, undefined, 0, playerId)
+
+    expect(await repairLegacyAttemptCloudEventIds(playerId)).toBe(1)
+    expect((await getHistory(playerId) as { id: string; cloudEventId?: string }[]).find(item => item.id === id)?.cloudEventId).toBe(id)
+  })
   it('preserves completed sessions through JSON backup and restore', async () => {
     const id = crypto.randomUUID()
     await saveSessionResult({
@@ -303,6 +327,32 @@ describe('IndexedDB bank persistence', () => {
     expect((await listSessionResults()).some(session => session.id === id)).toBe(false)
     await restoreLocalBackup(backup)
     expect((await listSessionResults()).find(session => session.id === id)).toMatchObject({ attempted: 5, correct: 4 })
+  })
+  it('counts queued local records and clears each count only after sync acknowledgement', async () => {
+    const familyId = `family-${crypto.randomUUID()}`
+    const playerId = `player-${crypto.randomUUID()}`
+    const bankId = `sync-bank-${crypto.randomUUID()}`
+    const sessionId = crypto.randomUUID()
+    const attemptId = crypto.randomUUID()
+    await saveBank({
+      schemaVersion: '1.0', bankId, title: 'Sync pending test', description: 'Pending sync count',
+      category: 'Math', difficulty: 'Explorer', questions: [{ ...question, id: crypto.randomUUID(), bankId }]
+    }, familyId)
+    await saveAttemptWithReward({
+      id: attemptId, sessionId, questionId: crypto.randomUUID(), correct: false, at: new Date().toISOString()
+    }, undefined, 0, playerId)
+    await saveSessionResult({
+      id: sessionId, questType: 'math', category: 'Math', startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(), attempted: 1, correct: 0, xpEarned: 0
+    }, playerId)
+    await saveQuestProgress('sync-node', 'completed', playerId)
+
+    expect(await getPendingSyncCount(familyId, playerId)).toBe(4)
+    await markHistorySynced(attemptId)
+    await markSessionSynced(sessionId)
+    await markQuestProgressSynced('sync-node', playerId)
+    await updateBankSyncStatus(bankId, true, familyId)
+    expect(await getPendingSyncCount(familyId, playerId)).toBe(0)
   })
 })
 
@@ -410,13 +460,15 @@ describe('progression rules', () => {
   })
   it('derives accuracy from valid attempts and labels incomplete skill data safely', () => {
     const attempts = [
-      { questionId: 'a', category: 'Math' as const, subcategory: '', difficulty: 'Explorer' as const, correct: true, sessionId: 'one', at: '2026-01-01' },
+      { questionId: 'a', category: 'Math' as const, subcategory: 'undefined', difficulty: 'Explorer' as const, correct: true, sessionId: 'one', at: '2026-01-01' },
       { questionId: 'b', category: 'Math' as const, subcategory: '', difficulty: 'Explorer' as const, correct: false, sessionId: 'one', at: '2026-01-01' }
     ]
     const summary = summarizeLearningAttempts(attempts)
     expect(summary).toMatchObject({ attempted: 2, correct: 1, accuracy: 0.5 })
     expect(summary.categories.Math).toMatchObject({ attempted: 2, correct: 1, accuracy: 0.5 })
     expect(masteryBySubcategory(attempts)).toHaveProperty('Math · General practice')
+    expect(accuracyPercent(4)).toBe(100)
+    expect(accuracyPercent(Number.NaN)).toBe(0)
   })
   it('counts a learning streak once per completed local-calendar day', () => {
     expect(recordCompletedLearningDay(4, '2026-12-29', '2026-12-30')).toEqual({ streak: 5, lastActivityDate: '2026-12-30' })

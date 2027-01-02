@@ -388,6 +388,25 @@ export async function repairLegacyAttemptBankIds(playerId = getActivePlayerId(),
   }
   return repaired
 }
+export async function repairLegacyAttemptCloudEventIds(playerId = getActivePlayerId()): Promise<number> {
+  const history = await getHistory(playerId) as Record<string, unknown>[]
+  let repaired = 0
+  for (const entry of history) {
+    if (entry.cloudSynced || typeof entry.sessionId !== 'string') continue
+    const cloudEventId = typeof entry.cloudEventId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.cloudEventId)
+      ? entry.cloudEventId
+      : entry.id
+    if (typeof cloudEventId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cloudEventId)) {
+      throw new Error('A pending answer has no valid sync ID. Its local data has been preserved.')
+    }
+    if (entry.cloudEventId === cloudEventId) continue
+    await tx('history', 'readwrite', store => store.put({ ...entry, cloudEventId }))
+    repaired += 1
+  }
+  return repaired
+}
 export async function markHistorySynced(id: string): Promise<void> {
   const db = await openDb()
   await new Promise<void>((resolve, reject) => {
@@ -402,8 +421,55 @@ export async function markHistorySynced(id: string): Promise<void> {
     transaction.onerror = () => reject(transaction.error)
   })
 }
+export async function markSessionSynced(id: string): Promise<void> {
+  const db = await openDb()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('sessions', 'readwrite')
+    const store = transaction.objectStore('sessions')
+    const request = store.get(id)
+    request.onsuccess = () => {
+      if (request.result) store.put({ ...request.result, cloudSynced: true })
+    }
+    request.onerror = () => reject(request.error)
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => reject(transaction.error)
+  })
+}
 export async function cacheCloudHistory(entry: Record<string, unknown>, playerId = getActivePlayerId()): Promise<void> {
-  await tx('history', 'readwrite', store => store.put({ ...entry, playerId, cloudSynced: true }))
+  const id = entry.id
+  if (typeof id !== 'string') throw new Error('Cloud history record is missing its ID.')
+  const db = await openDb()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('history', 'readwrite')
+    const store = transaction.objectStore('history')
+    const request = store.get(id)
+    request.onsuccess = () => store.put({
+      ...request.result,
+      ...entry,
+      playerId,
+      cloudSynced: true,
+      reviewedAt: request.result?.reviewedAt
+    })
+    request.onerror = () => reject(request.error)
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => reject(transaction.error)
+  })
+}
+export async function markAttemptReviewed(id: string, reviewed: boolean): Promise<void> {
+  const db = await openDb()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('history', 'readwrite')
+    const store = transaction.objectStore('history')
+    const request = store.get(id)
+    request.onsuccess = () => {
+      if (!request.result) return
+      const { reviewedAt: _reviewedAt, ...entry } = request.result
+      store.put(reviewed ? { ...entry, reviewedAt: new Date().toISOString() } : entry)
+    }
+    request.onerror = () => reject(request.error)
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => reject(transaction.error)
+  })
 }
 export async function saveProgress(progress: PlayerProgress, playerId = getActivePlayerId()): Promise<void> {
   await tx('progress', 'readwrite', store => store.put(progress, playerId))
@@ -455,6 +521,7 @@ export async function saveQuestProgress(nodeId: string, status: string, playerId
         playerId,
         nodeId,
         status,
+        cloudSynced: false,
         completedAt: ['completed', 'mastered'].includes(status) ? previous?.completedAt ?? new Date().toISOString() : previous?.completedAt,
         masteredAt: status === 'mastered' ? previous?.masteredAt ?? new Date().toISOString() : previous?.masteredAt
       })
@@ -475,10 +542,10 @@ export async function saveSessionResult(session: {
   correct: number
   xpEarned: number
 }, playerId = getActivePlayerId()): Promise<void> {
-  await tx('sessions', 'readwrite', store => store.put({ ...session, playerId }))
+  await tx('sessions', 'readwrite', store => store.put({ ...session, playerId, cloudSynced: false }))
 }
 export async function cacheCloudSession(session: Record<string, unknown>, playerId = getActivePlayerId()): Promise<void> {
-  await tx('sessions', 'readwrite', store => store.put({ ...session, playerId }))
+  await tx('sessions', 'readwrite', store => store.put({ ...session, playerId, cloudSynced: true }))
 }
 export async function listSessionResults(playerId = getActivePlayerId()): Promise<Record<string, unknown>[]> {
   const db = await openDb()
@@ -497,7 +564,21 @@ export async function listQuestProgress(playerId = getActivePlayerId()): Promise
   })
 }
 export async function cacheCloudQuestProgress(progress: { nodeId: string; status: string; completedAt?: string }, playerId = getActivePlayerId()): Promise<void> {
-  await tx('quest_progress_by_player', 'readwrite', store => store.put({ ...progress, playerId }))
+  await tx('quest_progress_by_player', 'readwrite', store => store.put({ ...progress, playerId, cloudSynced: true }))
+}
+export async function markQuestProgressSynced(nodeId: string, playerId = getActivePlayerId()): Promise<void> {
+  const db = await openDb()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('quest_progress_by_player', 'readwrite')
+    const store = transaction.objectStore('quest_progress_by_player')
+    const request = store.get([playerId, nodeId])
+    request.onsuccess = () => {
+      if (request.result) store.put({ ...request.result, cloudSynced: true })
+    }
+    request.onerror = () => reject(request.error)
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => reject(transaction.error)
+  })
 }
 
 function deletePlayerEntries(store: IDBObjectStore, playerId: string): void {
@@ -537,6 +618,25 @@ export async function listPendingPlayerResets(): Promise<string[]> {
     request.onsuccess = () => resolve(request.result.map(String))
     request.onerror = () => reject(request.error)
   })
+}
+
+export async function getPendingSyncCount(localOwnerId: string, playerId: string): Promise<number> {
+  const [history, sessions, questProgress, rewards, banks, deletions, resets] = await Promise.all([
+    getHistory(playerId) as Promise<Record<string, unknown>[]>,
+    listSessionResults(playerId),
+    listQuestProgress(playerId) as Promise<(Record<string, unknown> & { nodeId: string })[]>,
+    listPendingRewards(playerId),
+    listBanks(localOwnerId),
+    listPendingBankDeletions(localOwnerId),
+    listPendingPlayerResets()
+  ])
+  return history.filter(entry => !entry.cloudSynced).length
+    + sessions.filter(entry => !entry.cloudSynced).length
+    + questProgress.filter(entry => !entry.cloudSynced).length
+    + rewards.length
+    + banks.filter(bank => bank.localOwnerId === localOwnerId && !bank.cloudSynced).length
+    + deletions.length
+    + Number(resets.includes(playerId))
 }
 
 export async function acknowledgePlayerReset(playerId: string): Promise<void> {
